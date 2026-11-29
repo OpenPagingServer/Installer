@@ -2,7 +2,62 @@
 
 set -euo pipefail
 
+VERBOSE=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -v) VERBOSE=1 ;;
+        *)
+            printf 'Unknown option: %s\nUsage: %s [-v]\n' "$1" "$0" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+run_install_stage() (
+    local label="$1" log_file progress_pid=""
+    shift
+
+    if [ "$VERBOSE" -eq 1 ]; then
+        printf '%s...\n' "$label"
+        "$@"
+        return
+    fi
+
+    log_file="$(mktemp)"
+    finish_stage() {
+        local status=$?
+        if [ -n "$progress_pid" ]; then
+            kill "$progress_pid" 2>/dev/null || true
+            wait "$progress_pid" 2>/dev/null || true
+            printf '\r%s...\n' "$label"
+        fi
+        if [ "$status" -ne 0 ]; then
+            printf '%s failed (exit %s).\n' "$label" "$status" >&2
+            cat "$log_file" >&2
+        fi
+        rm -f "$log_file"
+    }
+    trap finish_stage EXIT
+
+    if [ -t 1 ]; then
+        (
+            while true; do
+                for dots in . .. ...; do
+                    printf '\r%s%-3s' "$label" "$dots"
+                    sleep 0.4
+                done
+            done
+        ) &
+        progress_pid=$!
+    else
+        printf '%s...\n' "$label"
+    fi
+
+    "$@" >"$log_file" 2>&1
+)
 
 check_supported_cpu_architecture() {
     arch="$(uname -m)"
@@ -504,6 +559,64 @@ install_python_dependencies() {
       google-auth[requests]
 }
 
+install_system_dependencies() {
+    apt update
+    apt install -y \
+      python3 python3-venv python3-pip python3-dev \
+      certbot python3-certbot \
+      build-essential pkg-config \
+      mariadb-server mariadb-client \
+      ffmpeg fontconfig fonts-dejavu-core \
+      git curl ca-certificates tar festival
+
+    systemctl enable --now mariadb
+}
+
+download_openpagingserver() {
+    rm -rf "$OPS_DIR"
+    mkdir -p "$OPS_DIR"
+    download_release_into_ops_dir
+    redownload_assets
+    install_trusted_ca
+}
+
+setup_sound_system() {
+    local seconds choice="1" answer read_status
+
+    if command -v aplay >/dev/null 2>&1 \
+        || command -v pulseaudio >/dev/null 2>&1 \
+        || command -v pipewire-pulse >/dev/null 2>&1 \
+        || command -v ossinfo >/dev/null 2>&1 \
+        || [ -c /dev/snd/controlC0 ] \
+        || [ -c /dev/dsp ]; then
+        return
+    fi
+
+    printf '\n%s\n\n' "No sound system is installed on this server. A sound system is required to use sound cards in Open Paging Server. ALSA is recommended for modern deployments. If you are using a legacy system, you may want to select an older sound system. If you are running Open Paging Server without a sound card such as on a cloud deployment or headless virtual machine and only plan to use network-based features, you can skip the installation of a sound system."
+
+    for ((seconds = 60; seconds > 0; seconds--)); do
+        printf '1: Install ALSA (recommended) [default in %2ds]\n0: Skip the installation of a sound system\nSelect an option [1/0]: ' "$seconds"
+        if IFS= read -rs -t 1 answer; then
+            case "$answer" in
+                0|1) choice="$answer"; break ;;
+            esac
+        else
+            read_status=$?
+            if [ "$read_status" -le 128 ]; then
+                break
+            fi
+        fi
+        if [ "$seconds" -gt 1 ]; then
+            printf '\r\033[2A'
+        fi
+    done
+    printf '%s\n\n' "$choice"
+
+    if [ "$choice" = 1 ]; then
+        run_install_stage "Installing ALSA" apt install -y alsa-utils alsa-ucm-conf
+    fi
+}
+
 backup_env_for_legacy_upgrade() {
     ENV_BACKUP_FILE=""
 
@@ -628,36 +741,6 @@ existing_install_menu() {
     esac
 }
 
-cat <<'EOF_WARNING'
-
-==============================================
-WARNING: This is beta software
-==============================================
-
-
-You are about to install an experimental project still in beta. 
-Open Paging Server is currently in a very early beta state and is not yet tested or suitable for production use. 
-You will MOST likely encounter bugs. If so, please make an issue on the project GitHub. 
-By continuing, you authorize that this is being used in a lab or hobby environment only,
-and that you will NOT use the software in its current form for life safety. If you agree, type "LAB USE ONLY".
-
-This script is currently only designed for Debian 11 or later, or Ubuntu 20.04 or later. Python 3 will be installed if not already. MariaDB will be installed if not already, and a database will be created. 
-Open Paging Server will be downloaded to /opt/OpenPagingServer, a venv will be created inside that directory, and a systemd service will be created. 
-The Cisco, Polycom, Yealink, Discord Webhook, NWS, and snom modules will also be downloaded.
-
-NOTE: If you are updating from 0.1, nginx will be stopped.
-
-EOF_WARNING
-
-echo
-printf ":" > /dev/tty
-read -r confirm < /dev/tty
-
-if [ "$confirm" != "LAB USE ONLY" ]; then
-    echo "ABORTING"
-    exit 1
-fi
-
 if [ "$(id -u)" -ne 0 ]; then
     echo "Run this script as root or with sudo."
     exit 1
@@ -667,50 +750,49 @@ if is_real_openpagingserver_install; then
     existing_install_menu
 fi
 
-echo "Continuing..."
+printf '\033[38;5;208mWelcome to Open Paging Server!\033[0m\n\n'
+printf '%s\n\n' "Please be aware we are currently in beta. You should test for stability before using."
+printf '%s\n\n' "Select the product you would like to install on this server."
+printf '%s\n' "1: Open Paging Server" "0: Quit"
+printf '\nSelect an option: ' > /dev/tty
+read -r product_choice < /dev/tty
+
+case "$product_choice" in
+    1)
+        ;;
+    0)
+        echo "Quitting."
+        exit 0
+        ;;
+    *)
+        echo "Invalid choice."
+        exit 1
+        ;;
+esac
 
 export DEBIAN_FRONTEND=noninteractive
 
-apt update
-
-apt install -y \
-  python3 python3-venv python3-pip python3-dev \
-  certbot python3-certbot \
-  build-essential pkg-config \
-  mariadb-server mariadb-client \
-  ffmpeg fontconfig fonts-dejavu-core \
-  git curl ca-certificates tar festival
-
-systemctl enable --now mariadb
-
-mkdir -p /opt
-mkdir -p /var/lib/openpagingserver
-mkdir -p "$ENDPOINT_MODULES_DIR"
+run_install_stage "Installing System Dependencies" install_system_dependencies
 
 RELEASES_JSON=""
 trap cleanup_release_file EXIT
 
 select_release
 
-echo
-echo "Installing OpenPagingServer ref: $SELECTED_REF"
-
-rm -rf "$OPS_DIR"
-mkdir -p "$OPS_DIR"
-
-download_release_into_ops_dir
-redownload_assets
-redownload_endpoint_modules
-install_trusted_ca
+if [ "$VERBOSE" -eq 1 ]; then
+    echo "Installing OpenPagingServer ref: $SELECTED_REF"
+fi
+run_install_stage "Downloading Open Paging Server" download_openpagingserver
 
 cd "$OPS_DIR"
 
-python3 -m venv "$OPS_DIR/.venv"
+run_install_stage "Installing Python Dependencies" install_python_dependencies
+run_install_stage "Downloading Endpoint Modules" redownload_endpoint_modules
+setup_sound_system </dev/tty
 
-install_python_dependencies
-
+printf 'Setting up Database...\n'
 if [ -f "$OPS_DIR/scripts/database-initialization.py" ]; then
-    "$OPS_DIR/.venv/bin/python" "$OPS_DIR/scripts/database-initialization.py"
+    "$OPS_DIR/.venv/bin/python" -u "$OPS_DIR/scripts/database-initialization.py" </dev/tty
 else
     echo "Missing $OPS_DIR/scripts/database-initialization.py"
     exit 1
@@ -740,9 +822,12 @@ EOF_SERVICE
 
 write_ops_marker
 
-systemctl daemon-reload
-systemctl enable openpagingserver
-systemctl start openpagingserver
+start_openpagingserver_service() {
+    systemctl daemon-reload
+    systemctl enable openpagingserver
+    systemctl start openpagingserver
+}
+run_install_stage "Starting Open Paging Server" start_openpagingserver_service
 
 echo
 
