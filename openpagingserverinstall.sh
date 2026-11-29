@@ -628,36 +628,6 @@ existing_install_menu() {
     esac
 }
 
-cat <<'EOF_WARNING'
-
-==============================================
-WARNING: This is beta software
-==============================================
-
-
-You are about to install an experimental project still in beta. 
-Open Paging Server is currently in a very early beta state and is not yet tested or suitable for production use. 
-You will MOST likely encounter bugs. If so, please make an issue on the project GitHub. 
-By continuing, you authorize that this is being used in a lab or hobby environment only,
-and that you will NOT use the software in its current form for life safety. If you agree, type "LAB USE ONLY".
-
-This script is currently only designed for Debian 11 or later, or Ubuntu 20.04 or later. Python 3 will be installed if not already. MariaDB will be installed if not already, and a database will be created. 
-Open Paging Server will be downloaded to /opt/OpenPagingServer, a venv will be created inside that directory, and a systemd service will be created. 
-The Cisco, Polycom, Yealink, Discord Webhook, NWS, and snom modules will also be downloaded.
-
-NOTE: If you are updating from 0.1, nginx will be stopped.
-
-EOF_WARNING
-
-echo
-printf ":" > /dev/tty
-read -r confirm < /dev/tty
-
-if [ "$confirm" != "LAB USE ONLY" ]; then
-    echo "ABORTING"
-    exit 1
-fi
-
 if [ "$(id -u)" -ne 0 ]; then
     echo "Run this script as root or with sudo."
     exit 1
@@ -666,6 +636,26 @@ fi
 if is_real_openpagingserver_install; then
     existing_install_menu
 fi
+
+printf '\033[38;5;208mWelcome to Open Paging Server!\033[0m\n\n'
+printf '%s\n\n' "Please be aware we are currently in beta. You should test for stability before using."
+printf '%s\n\n' "Select the product you would like to install on this server."
+printf '%s\n' "1: Open Paging Server" "0: Quit"
+printf '\nSelect an option: ' > /dev/tty
+read -r product_choice < /dev/tty
+
+case "$product_choice" in
+    1)
+        ;;
+    0)
+        echo "Quitting."
+        exit 0
+        ;;
+    *)
+        echo "Invalid choice."
+        exit 1
+        ;;
+esac
 
 echo "Continuing..."
 
