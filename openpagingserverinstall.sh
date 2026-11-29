@@ -531,17 +531,28 @@ install_trusted_ca() {
 }
 
 install_python_dependencies() {
+    local requirements="$OPS_DIR/requirements.txt"
+    local -a venv_options=() pip_options=(--prefer-binary)
+
+    if [ -f "$requirements" ] && grep -Eiq '^[[:space:]]*gssapi([[:space:]]+#.*|[[:space:]]*)$' "$requirements"; then
+        apt install -y python3-gssapi
+        venv_options+=(--system-site-packages)
+        pip_options+=(--only-binary=gssapi)
+    fi
+
     if [ ! -x "$OPS_DIR/.venv/bin/python" ]; then
-        python3 -m venv "$OPS_DIR/.venv"
+        python3 -m venv "${venv_options[@]}" "$OPS_DIR/.venv"
+    elif [ "${#venv_options[@]}" -gt 0 ]; then
+        "$OPS_DIR/.venv/bin/python" -m venv "${venv_options[@]}" --without-pip "$OPS_DIR/.venv"
     fi
 
-    "$OPS_DIR/.venv/bin/python" -m pip install --upgrade pip setuptools wheel
+    "$OPS_DIR/.venv/bin/python" -m pip install --prefer-binary --upgrade pip setuptools wheel
 
-    if [ -f "$OPS_DIR/requirements.txt" ]; then
-        "$OPS_DIR/.venv/bin/pip" install -r "$OPS_DIR/requirements.txt"
+    if [ -f "$requirements" ]; then
+        "$OPS_DIR/.venv/bin/pip" install "${pip_options[@]}" -r "$requirements"
     fi
 
-    "$OPS_DIR/.venv/bin/pip" install \
+    "$OPS_DIR/.venv/bin/pip" install "${pip_options[@]}" \
       flask \
       flask-cors \
       pymysql \
